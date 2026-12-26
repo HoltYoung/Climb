@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Use a dedicated pinned EDK II workspace with its submodules and BaseTools.
+set -eo pipefail
+test "$(id -u)" != 0
+here=$(cd "$(dirname "$0")" && pwd)
+cd "${CLIMB_BUILD:-$HOME/.cache/climb-build}/edk2"
+test "$(git rev-parse HEAD)" = 556dcfb466e9f05affeaff881d738807f8156d3c
+source edksetup.sh >/dev/null
+mkdir -p ArmVirtPkg/Climb
+cp "$here"/Climb.inf ArmVirtPkg/Climb/
+git show HEAD:ArmVirtPkg/ArmVirtQemu.dsc > ArmVirtPkg/Climb.dsc
+printf '\r\n[Components.AARCH64]\r\n  ArmVirtPkg/Climb/Climb.inf\r\n' >> ArmVirtPkg/Climb.dsc
+args=(-a AARCH64 -t GCC -b RELEASE -p ArmVirtPkg/Climb.dsc -n "${JOBS:-2}" -D NETWORK_PXE_BOOT_ENABLE=FALSE)
+for mode in probe control; do
+    file=ArmVirtPkg/Climb/Climb.c
+    if test "$mode" = probe; then
+        cp "$here"/Climb.c "$file"
+        build "${args[@]}"
+        cp Build/ArmVirtQemu-AArch64/RELEASE_GCC/FV/QEMU_EFI.fd ../QEMU_EFI.fd
+    else
+        { echo '#define CLIMB_CONTROL'; cat "$here"/Climb.c; } > "$file"
+        build "${args[@]}" -m ArmVirtPkg/Climb/Climb.inf
+    fi
+    disk="../$mode.fat"
+    rm -f "$disk"
+    mkfs.fat --invariant -C "$disk" 8192
+    mmd -i "$disk" ::/EFI ::/EFI/BOOT
+    mcopy -i "$disk" Build/ArmVirtQemu-AArch64/RELEASE_GCC/AARCH64/Climb.efi ::/EFI/BOOT/BOOTAA64.EFI
+done

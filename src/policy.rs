@@ -4,6 +4,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+fn budget(n: usize) -> usize {
+    match n {
+        0..=4 => 3,
+        5..=12 => 2,
+        _ => 1,
+    }
+}
 const GUEST: &[&str] = &[
     "cross",
     "probe",
@@ -129,7 +136,7 @@ impl Race {
     fn validate(&self) -> Result<(), String> {
         self.active.validate(self.guest)?;
         self.challenger.validate(self.guest)?;
-        if !(1..=super::budget(self.generation + 1))
+        if !(1..=budget(self.generation + 1))
             .contains(&self.active.distance(&self.challenger, self.guest))
         {
             return Err("inert or excessive program rewrite".into());
@@ -254,7 +261,7 @@ mod tests {
     fn trial(guest: bool, second: f64) -> Race {
         let mut r = Race::new(guest);
         for i in 0..12 {
-            r = super::super::parse(
+            r = serde_json::from_value(
                 observe(Observation {
                     race: r,
                     active: 0.2,
@@ -276,7 +283,7 @@ mod tests {
         for guest in [false, true] {
             let mut r = Race::new(guest);
             for i in 0..1200 {
-                r = super::super::parse(
+                r = serde_json::from_value(
                     observe(Observation {
                         race: r,
                         active: 0.1,

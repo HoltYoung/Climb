@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Climb Research
+Comment=Follow ARM64 guest experiments and verification
+Exec=climb-research-desktop
+Icon=io.github.HoltYoung.Climb.Research
+Terminal=false
+Type=Application
+Categories=System;Monitor;GTK;
+Keywords=Kernel;Virtualization;Performance;
+StartupNotify=true

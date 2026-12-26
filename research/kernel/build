@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Native aarch64. Only builds a QEMU virt guest, never installs Linux.
+set -euo pipefail
+test "$(uname -m)" = aarch64
+test "$(id -u)" != 0
+here=$(cd "$(dirname "$0")" && pwd)
+cd "${CLIMB_BUILD:-$HOME/.cache/climb-build}"
+sha=bb18468a8dc8978aa00caa6446e753f7b6da3fee56b6b7f38b16f9430ba02d4f
+echo "$sha  linux-7.2.12.tar.xz" | sha256sum -c -
+test -d linux-7.2.12 || tar -xf linux-7.2.12.tar.xz
+cd linux-7.2.12
+export KBUILD_BUILD_USER=climb KBUILD_BUILD_HOST=guest KBUILD_BUILD_TIMESTAMP="2026-01-01 00:00:00 +0000"
+cp "$here"/climb_lab.c lib/
+grep -Fxq 'obj-y += climb_lab.o' lib/Makefile || echo 'obj-y += climb_lab.o' >>lib/Makefile
+out="$PWD/../linux-out"
+make -s O="$out" ARCH=arm64 tinyconfig
+cfg=(scripts/config --file "$out/.config")
+"${cfg[@]}" -d ARM64_4K_PAGES -e ARM64_16K_PAGES -e ARM64_VA_BITS_47 -e EXPERT \
+    -e PRINTK -e TTY -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE \
+    -e ARM_GIC -e ARM_GIC_V3 -e ARM_PSCI_FW -e OF -e ARCH_VIRT \
+    -e BLK_DEV_INITRD -e BINFMT_ELF -e PROC_FS -e SYSFS -e SYSCTL \
+    -e DEVTMPFS -e TMPFS -e SHMEM -e POSIX_TIMERS -e FUTEX -e MULTIUSER \
+    -e ADVISE_SYSCALLS -e KUNIT -e KUNIT_AUTORUN_ENABLED -e KALLSYMS \
+    -e HIGH_RES_TIMERS -e BUG -e VM_EVENT_COUNTERS -e DEBUG_KERNEL \
+    -d KUNIT_ALL_TESTS -d MODULES -d NET -d WERROR -d RANDOMIZE_BASE \
+    --set-str LOCALVERSION "-climb-guest"
+make -s O="$out" ARCH=arm64 olddefconfig
+for flag in ARM64_16K_PAGES KUNIT PRINTK SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD BINFMT_ELF ADVISE_SYSCALLS; do
+    grep -qx "CONFIG_$flag=y" "$out/.config" || { echo "missing $flag"; exit 1; }
+done
+make -s O="$out" ARCH=arm64 -j"${JOBS:-3}" Image
+cp "$out/arch/arm64/boot/Image" ../Image
+cp "$out/.config" ../guest.config

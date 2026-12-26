@@ -11,6 +11,10 @@ default-run = "climb"
 name = "climb"
 path = "src/main.rs"
 
+[[bin]]
+name = "climb-research"
+path = "research/main.rs"
+
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

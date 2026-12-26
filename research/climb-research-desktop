@@ -1,0 +1,116 @@
+#!/usr/bin/python3 -I
+"""Read-only measurements and a pause switch for the local guest lab."""
+import json
+from pathlib import Path
+import subprocess as sp
+import sys
+import threading
+import gi
+gi.require_version('Gtk', '4.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, GLib, Gtk
+
+CLI = Path.home() / '.local/bin/climb-research'
+SMOKE = '--smoke' in sys.argv
+
+
+class Research(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id='io.github.HoltYoung.Climb.Research')
+        self.loading = self.success = False
+        self.action = 'pause'
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.win = Adw.ApplicationWindow(application=self, title='Climb Research',
+                                         default_width=580, default_height=710)
+        toolbar = Adw.ToolbarView()
+        self.win.set_content(toolbar)
+        toolbar.add_top_bar(Adw.HeaderBar())
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                       margin_top=12, margin_bottom=24, margin_start=20, margin_end=20)
+        toolbar.set_content(Gtk.ScrolledWindow(child=Adw.Clamp(child=body, maximum_size=640),
+                                              hscrollbar_policy=Gtk.PolicyType.NEVER))
+        self.title = Gtk.Label(label='Reading the lab…', css_classes=['title-1'])
+        self.detail = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        self.progress = Gtk.ProgressBar(show_text=True)
+        self.button = Gtk.Button(halign=Gtk.Align.CENTER, sensitive=False, css_classes=['pill'])
+        self.button.connect('clicked', lambda *_: self.refresh(self.action))
+        for w in (self.title, self.detail, self.progress, self.button):
+            body.append(w)
+        self.candidates = Adw.PreferencesGroup(title='Guest page scans',
+            description='Best results so far. Percentages show scan time saved in the least favorable full match and mismatch cases.')
+        body.append(self.candidates)
+        self.rows = [Adw.ActionRow(title=t, use_markup=False) for t in
+                     ('Zero page', 'Repeated word', 'Equal pages')]
+        for row in self.rows:
+            self.candidates.add(row)
+        group = Adw.PreferencesGroup(title='Verification')
+        body.append(group)
+        self.evidence = Adw.ActionRow(title='Virtual UEFI and Linux', use_markup=False)
+        self.machine = Adw.ActionRow(title='Computer', use_markup=False)
+        group.add(self.evidence)
+        group.add(self.machine)
+        body.append(Gtk.Label(label='Guest results cannot change your computer’s settings, kernel or firmware.',
+                              wrap=True, justify=Gtk.Justification.CENTER, css_classes=['dim-label']))
+        if not SMOKE:
+            self.win.present()
+        self.refresh()
+        GLib.timeout_add_seconds(12, self.refresh)
+
+    def refresh(self, action=None):
+        if self.loading:
+            return True
+        self.loading = True
+        if action:
+            self.button.set_sensitive(False)
+
+        def read():
+            try:
+                if action:
+                    sp.run([CLI, action], check=True, timeout=5)
+                machine, report = [json.loads(sp.check_output([CLI, cmd], timeout=10))
+                                   for cmd in ('inspect', 'status')]
+                GLib.idle_add(self.show_result, machine, report, None)
+            except (ValueError, sp.SubprocessError, OSError) as e:
+                GLib.idle_add(self.show_result, None, None, str(e))
+
+        threading.Thread(target=read, daemon=True).start()
+        return True
+
+    def show_result(self, machine, report, error):
+        self.loading = False
+        if error:
+            self.title.set_text('Unable to read results')
+            self.detail.set_text(error)
+        else:
+            self.success = True
+            pairs, total = report['pairs'], report['max_pairs']
+            status = ('Paused' if report['paused'] else 'Running or interrupted' if report['pending_or_interrupted']
+                      else 'Search complete' if pairs == total else 'Guest research')
+            self.title.set_text(status)
+            self.detail.set_text(f"{report['boots']} boots  ·  {report['review']} for review  ·  "
+                                 f"Strategy generation {report['generation']}")
+            self.progress.set_fraction(pairs / total)
+            self.progress.set_text(f'{pairs * 2} of {total * 2} designs tested')
+            self.action = 'resume' if report['paused'] else 'pause'
+            self.button.set_label(self.action.title() + ' guest research')
+            self.button.set_sensitive(True)
+            for row, best in zip(self.rows, report['best']):
+                row.set_subtitle('Awaiting first comparison' if not best else
+                    f"Plan {best['plan']} · {best['worst_match_bp']/100:+.2f}% match · "
+                    f"{best['worst_mismatch_bp']/100:+.2f}% mismatch · "
+                    + ('Review' if best['review'] else 'Set aside'))
+            self.machine.set_subtitle(f"{machine['model']} · {machine['page_size']//1024} KiB pages")
+            self.evidence.set_subtitle('Boot controls and memory tests passed' if report['last_verification']
+                                       else 'Awaiting boot controls')
+        if SMOKE:
+            self.quit()
+        return False
+
+
+app = Research()
+code = app.run([sys.argv[0]])
+sys.exit(1 if SMOKE and not app.success else code)

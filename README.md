@@ -6,6 +6,8 @@
 
 Climb runs locally. No account, model subscription, network connection or telemetry is required for experiments. This first release is an **experimental preview** for Fedora Workstation on x86-64. It can make temporary, system-wide CPU changes. Save your work before testing.
 
+The separate [Climb Research ARM64 pilot](research/README.md) builds and tests a virtual Linux kernel and UEFI firmware on Fedora Asahi. The downloadable 0.1.0 RPM does not include it.
+
 ## First night
 
 1. Download the RPM and `SHA256SUMS` from the same release. In the download directory, run:

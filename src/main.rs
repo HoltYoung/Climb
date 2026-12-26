@@ -27,17 +27,6 @@ const HELP: &str = "Climb · Linux optimization lab
 Goals: balanced (default), performance, efficiency, quiet.
 The service never starts automatically at boot.";
 
-fn budget(n: usize) -> usize {
-    match n {
-        0..=4 => 3,
-        5..=12 => 2,
-        _ => 1,
-    }
-}
-#[cfg(test)]
-fn parse<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, String> {
-    serde_json::from_value(v).map_err(|e| e.to_string())
-}
 #[derive(Serialize, Deserialize, Debug)]
 struct Mode {
     goal: String,

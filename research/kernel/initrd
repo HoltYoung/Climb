@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(id -u)" != 0
+here=$(cd "$(dirname "$0")" && pwd)
+cd "${CLIMB_BUILD:-$HOME/.cache/climb-build}"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for mode in good bad; do
+    flags=()
+    if test "$mode" = bad; then flags=(-DCONTROL_FAIL); fi
+    gcc -O2 -static -s -Ilinux-7.2.12/tools/testing/selftests "${flags[@]}" "$here/init.c" -o "$tmp/init"
+    touch -d @1767225600 "$tmp/init"
+    printf 'init\n' | (cd "$tmp" && cpio --quiet --reproducible -o -H newc -R 0:0) > "$mode.cpio"
+done
