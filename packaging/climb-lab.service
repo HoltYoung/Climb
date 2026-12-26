@@ -1,0 +1,33 @@
+[Unit]
+Description=Climb reversible desktop optimization lab
+After=systemd-logind.service systemd-tmpfiles-setup.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/climb guard
+ExecStopPost=/usr/bin/climb recover
+TimeoutStopSec=12
+KillMode=control-group
+Restart=no
+WatchdogSec=30s
+TimeoutAbortSec=5s
+LimitCORE=0
+UMask=0022
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+InaccessiblePaths=/home /root
+ReadOnlyPaths=/sys /proc/sys
+ReadWritePaths=-/sys/devices/system/cpu/cpufreq /var/lib/climb-guard /var/lib/climb-lab /run/climb
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_DAC_READ_SEARCH
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryMax=512M
+TasksMax=48

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Climb
+Comment=Measure and tune CPU performance while the desktop is idle
+Exec=/usr/bin/climb-desktop
+Icon=io.github.HoltYoung.Climb
+Terminal=false
+Type=Application
+Categories=System;Monitor;GTK;
+Keywords=Performance;Power;Benchmark;CPU;
+StartupNotify=true

@@ -1,0 +1,259 @@
+#!/usr/bin/python3 -I
+"""GTK client. All authorization and measurements live outside the UI."""
+import json
+import subprocess
+import threading
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gtk, Adw, GLib, Gio
+
+APP = "io.github.HoltYoung.Climb"
+CLI = "/usr/bin/climb"
+GOALS = {
+    "balanced": ("Balanced", "60% task speed, 40% CPU energy. Uses speed alone if energy is unavailable."),
+    "performance": ("Performance", "Favor faster single and parallel tasks. Reject large energy regressions."),
+    "efficiency": ("Energy efficiency", "Favor fewer CPU package joules per task. Requires a package energy meter."),
+    "quiet": ("Quiet", "Favor lower average CPU power, a proxy for heat. Fan noise is not measured."),
+}
+
+
+def label(text, *classes):
+    x = Gtk.Label(label=text, wrap=True, justify=Gtk.Justification.CENTER, xalign=.5)
+    for c in classes:
+        x.add_css_class(c)
+    return x
+
+
+def setting(plan):
+    return " · ".join(f"{group.split(' · ')[0]}: {value.replace('_', ' ')}"
+                      for group, value in plan.items()) or "Original settings"
+
+
+def row(group, title, subtitle="", icon=None):
+    item = Adw.ActionRow(title=title, subtitle=subtitle, use_markup=False)
+    if icon:
+        item.add_prefix(Gtk.Image(icon_name=icon))
+    group.add(item)
+    return item
+
+
+class Climb(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.busy = self.loading = False
+        self.previous = None
+        self.session = False
+        self.machine = {}
+
+    def page(self, name, icon):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20,
+                       margin_start=22, margin_end=22, margin_top=18, margin_bottom=28)
+        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroller.set_child(Adw.Clamp(child=body, maximum_size=630, tightening_threshold=500))
+        self.stack.add_titled_with_icon(scroller, name, name, icon)
+        return body
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.win = Adw.ApplicationWindow(application=self, title="Climb", default_width=680, default_height=750)
+        self.win.set_size_request(360, 420)
+        self.toast = Adw.ToastOverlay()
+        view = Adw.ToolbarView()
+        self.win.set_content(self.toast)
+        self.toast.set_child(view)
+        self.stack = Adw.ViewStack()
+        bar = Adw.HeaderBar()
+        bar.set_title_widget(Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.NARROW))
+        view.add_top_bar(bar)
+        view.set_content(self.stack)
+        main = self.page("Overview", "go-home-symbolic")
+        summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        summary.append(Gtk.Image(icon_name=APP, pixel_size=78))
+        self.title = label("Climb", "title-1")
+        self.subtitle = label("Checking this computer…", "dim-label")
+        summary.append(self.title)
+        summary.append(self.subtitle)
+        main.append(summary)
+        self.go = Gtk.Button(label="Start Optimizing", halign=Gtk.Align.CENTER)
+        self.go.add_css_class("pill")
+        self.go.add_css_class("suggested-action")
+        self.go.connect("clicked", self.toggle)
+        self.go.set_sensitive(False)
+        main.append(self.go)
+        self.progress = Gtk.ProgressBar(show_text=True, visible=False)
+        main.append(self.progress)
+        group = Adw.PreferencesGroup(title="Session")
+        self.goal = Adw.ComboRow(title="Optimization goal",
+            model=Gtk.StringList.new([v[0] for v in GOALS.values()]))
+        self.goal.set_subtitle(GOALS["balanced"][1])
+        self.goal.connect("notify::selected", self.goal_changed)
+        group.add(self.goal)
+        self.power = row(group, "Waiting for hardware", icon="battery-good-symbolic")
+        self.current = row(group, "Original settings", "Climb has no changes active.", "preferences-system-symbolic")
+        main.append(group)
+        main.append(label("Trials run on AC after at least five minutes without input. "
+                          "Closing this window leaves the session running. Pause restores the previous settings.",
+                          "dim-label", "caption"))
+        self.restore = Gtk.Button(label="Restore & Start Fresh…", halign=Gtk.Align.CENTER)
+        self.restore.add_css_class("flat")
+        self.restore.connect("clicked", self.confirm_restore)
+        main.append(self.restore)
+        results = self.page("Results", "view-list-symbolic")
+        self.count = label("No measurements yet", "title-2")
+        results.append(self.count)
+        self.compare = label("Completed trials and strategy comparisons will appear here.", "dim-label")
+        results.append(self.compare)
+        self.learning = label("", "dim-label", "caption")
+        results.append(self.learning)
+        self.rows = Adw.PreferencesGroup(title="Latest trials")
+        results.append(self.rows)
+        self.items = []
+        results.append(label("Positive scores mean improvement over your baseline for the selected goal. "
+                             "Each range is a 95% estimate across eight blocks. A second workload must confirm a win.",
+                             "caption", "dim-label"))
+        device = self.page("Device", "computer-symbolic")
+        self.model = label("This computer", "title-2")
+        device.append(self.model)
+        info = Adw.PreferencesGroup()
+        self.details = {k: row(info, k) for k in ("Processor", "Memory & graphics", "Operating system", "CPU driver", "Energy meter")}
+        device.append(info)
+        self.controls = Adw.PreferencesGroup(title="Available controls")
+        device.append(self.controls)
+        device.append(label("Climb 0.1 · Open source · Local only\nNo account or internet connection required.", "caption", "dim-label"))
+        self.win.present()
+        self.refresh()
+        GLib.timeout_add_seconds(5, self.refresh)
+
+    def goal_changed(self, *_):
+        self.goal.set_subtitle(list(GOALS.values())[self.goal.get_selected()][1])
+        self.update_button()
+
+    def update_button(self):
+        enabled = self.machine.get("knobs") and self.machine.get("temperature") is not None
+        ok = self.goal.get_selected() < 2 or self.machine.get("meter")
+        self.go.set_sensitive(not self.busy and bool(self.session or (enabled and ok)))
+        self.restore.set_sensitive(not self.busy)
+        self.goal.set_sensitive(not self.session and not self.busy)
+
+    def confirm_restore(self, *_):
+        dialog = Adw.AlertDialog(heading="Restore original settings?",
+            body="Stop Climb, release any active changes and start a new study next time. Earlier measurements stay in the local history.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("restore", "Restore")
+        dialog.set_response_appearance("restore", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda _, key: self.command(["restore"]) if key=="restore" else None)
+        dialog.present(self.win)
+
+    def toggle(self, *_):
+        self.command(["pause"] if self.session else ["start", list(GOALS)[self.goal.get_selected()]])
+
+    def command(self, args):
+        self.busy = True
+        self.update_button()
+        def run():
+            p = subprocess.run([CLI, *args], capture_output=True)
+            GLib.idle_add(self.done, p.returncode, args[0])
+        threading.Thread(target=run, daemon=True).start()
+
+    def done(self, code, verb):
+        self.busy = False
+        message = {"start":"Session requested", "pause":"Paused and restored", "restore":"Original settings restored"}[verb]
+        self.toast.add_toast(Adw.Toast(title="Request cancelled or failed" if code else message))
+        self.refresh()
+        self.update_button()
+        return False
+
+    def refresh(self):
+        if not self.get_active_window():
+            return False
+        if self.loading or self.busy:
+            return True
+        self.loading = True
+        def load():
+            try:
+                data = [json.loads(subprocess.check_output([CLI, verb, "--json"], timeout=5))
+                        for verb in ("inspect", "status")]
+            except (OSError, ValueError, subprocess.SubprocessError):
+                data = [None, None]
+            GLib.idle_add(self.draw, *data)
+        threading.Thread(target=load, daemon=True).start()
+        return True
+
+    def draw(self, hw, status):
+        self.loading = False
+        if not hw:
+            self.subtitle.set_label("Cannot read Climb status. Check the installation.")
+            return False
+        if not self.machine:
+            for k, knob in hw["knobs"].items():
+                row(self.controls, knob["label"], f'{len(knob["files"])} policies · {len(knob["choices"])} alternatives')
+            if not hw["knobs"]:
+                row(self.controls, "Observation only", "This CPU driver exposes no supported controls.")
+        self.machine = hw
+        self.session = status["active"]
+        active = self.session
+        if active and status.get("goal") in GOALS:
+            self.goal.set_selected(list(GOALS).index(status["goal"]))
+        self.update_button()
+        self.model.set_label(hw["model"] or hw["cpu"])
+        for item, value in zip(self.details.values(), (
+            f'{hw["cpu"]} · {hw["threads"]} threads',
+            f'{hw["memory_gib"]:.0f} GiB · {", ".join(hw["gpu"]) or "Graphics unknown"}',
+            f'{hw["os"]} · {hw["kernel"]}', f'{hw["driver"] or "Unknown"} · {hw["profile"] or "Default"}',
+            "CPU package · RAPL" if hw["meter"] else "Unavailable · speed only")):
+            item.set_subtitle(value)
+        ready = bool(hw["knobs"]) and hw["temperature"] is not None
+        self.title.set_label(("Climb is running" if active else "Ready to optimize") if ready else "Observation only")
+        text = status.get("message", "Starting…") if active else "Compare CPU settings against your own starting point."
+        if not hw["knobs"] or hw["temperature"] is None:
+            text = "A supported CPU control and temperature sensor are required."
+        if status.get("failed"):
+            self.title.set_label("Session stopped")
+            text = status["message"]
+        if status.get("recovery_pending"):
+            self.title.set_label("Check recovery")
+            if not active:
+                self.go.set_sensitive(False)
+            text = "Recovery incomplete. Use Restore before starting again."
+        self.subtitle.set_label(text)
+        self.go.set_label("Pause & Restore" if active else "Start Optimizing")
+        self.power.set_title("Plugged in" if hw["ac"] else "On battery · trials paused")
+        self.power.set_subtitle(f'{hw["model"] or hw["cpu"]} · {hw["temperature"] or "—"} °C')
+        self.current.set_title("Active settings" if active and status.get("held") else "Session settings")
+        self.current.set_subtitle(setting(status.get("held", {})) if active else "Climb is stopped.")
+        self.progress.set_visible(active)
+        n, total = status.get("tested", 0), status.get("total", 0)
+        self.progress.set_fraction(n/max(total,1))
+        progress = f"{n} of {total} plans tested" if total else "Waiting for baseline"
+        if total and status.get("stage") == "Calibration":
+            progress = f'Baseline · {status["calibration"]} of {status["baseline_target"]} samples'
+        self.progress.set_text(progress)
+        self.count.set_label(f'{n} plans tested · {status.get("accepted",0)} record setters' if n else "No completed trials yet")
+        self.learning.set_label(f'{status.get("pairs",0)} strategy comparisons · Generation {status.get("generation",0)}')
+        if status.get("best"):
+            self.compare.set_label("Best plan: " + setting(status["best"]))
+        else:
+            self.compare.set_label("The original settings remain the reference.")
+        recent = status.get("recent", [])
+        if recent != self.previous:
+            for item in self.items:
+                self.rows.remove(item)
+            self.items.clear()
+            for trial in recent:
+                v = trial["verdict"]
+                score = v["score"]
+                title = f'{score["pct"]:+.1f}%  ·  {trial["stage"]}  ·  {score["low"]:+.1f} to {score["high"]:+.1f}%'
+                metrics = f'Single {v["interactive"]["pct"]:+.1f}% · Parallel {v["throughput"]["pct"]:+.1f}%'
+                if v.get("energy"):
+                    metrics += f' · Energy {v["energy"]["pct"]:+.1f}%'
+                self.items.append(row(self.rows, title, setting(trial["change"]) + "\n" + metrics + "\n" + v["reason"],
+                    "emblem-ok-symbolic" if trial["kept"] else "list-remove-symbolic"))
+            self.previous = recent
+        return False
+
+
+if __name__ == "__main__":
+    raise SystemExit(Climb().run())

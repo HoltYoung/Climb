@@ -1,0 +1,3 @@
+d /var/lib/climb-guard 0700 root root -
+d /var/lib/climb-lab 0755 climb-lab climb-lab -
+d /run/climb 0755 root root -

@@ -1,0 +1,16 @@
+#!/usr/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CARGO_TARGET_DIR="$PWD/target"
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src/climb"
+cargo test --locked
+cargo build --release --locked
+desktop-file-validate packaging/io.github.HoltYoung.Climb.desktop
+python3 -m py_compile desktop/climb-desktop
+python3 packaging/notices.py > target/THIRD-PARTY.txt
+mkdir -p dist
+rpmbuild -bb --define "_topdir $PWD/target/rpm" --define "_rpmdir $PWD/dist" \
+    --define "project $PWD" packaging/climb.spec
+cd dist
+version="$(rpmspec -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' ../packaging/climb.spec)"
+(cd "$(uname -m)" && sha256sum "$version") > SHA256SUMS
